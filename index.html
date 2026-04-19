@@ -1,0 +1,202 @@
+<html>
+<head>
+  <meta charset="utf8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0">
+  <link rel="stylesheet" href="index.css">
+  <link href="https://fonts.googleapis.com/css?family=Open+Sans|Open+Sans+Condensed:300|Roboto" rel="stylesheet">
+  <link href='https://fonts.googleapis.com/css?family=Ek+Mukta:300' rel='stylesheet' type='text/css'>
+  <script type="text/javascript">
+
+    // ======= FIREBASE CONFIG =======
+    // Replace with your Firebase project details
+    var FIREBASE_PROJECT_ID = "click-base-4c926";
+    var FIREBASE_API_KEY    = "AIzaSyCXRyQfP1FnyfISGab9HZDg_2ew8b8z7dM";
+    // ================================
+
+    var totalTouchDuration = 0;
+    var tapCounter = 0;
+    var startTap = 0, endTap = 0;
+    var tapSessionStartTime = 0;
+    var tapLog = "";
+    var tapLogsArray = [];
+
+    var tapLimit = 50;
+    var tapTimeOut = 60;
+    var uniqueIdentifier = 0;
+    var d;
+    var dependentVariable = "";
+
+    var showFeedback = false;
+    var interfaceVariations = 2;
+    var interfaceSequence = 1;
+
+    function onLoad() {
+      var el = document.getElementById('tapHere');
+      d = new Date();
+
+      if (d.getTime() % 2 == 0) {
+        showFeedback = true;
+      }
+
+      uniqueIdentifier = d.getTime() + "" + Math.floor(Math.random() * 42);
+    }
+
+    function saveDependentVariable(dVariable) {
+      dependentVariable = dVariable;
+      document.getElementById("buttoncontainer").style.display = "none";
+      document.getElementById("container").style.display = "inline-block";
+
+      ["mouseup","mousedown","touchstart","touchend"].forEach(function(te) {
+        document.getElementById('tapHere').addEventListener(te, tapityTap);
+      });
+    }
+
+    // ----- Firebase Firestore REST: write one tap document -----
+    function saveToFirestore(tapObj) {
+      var duration = tapObj.endTimestamp - tapObj.startTimestamp;
+      var doc = {
+        fields: {
+          sessionId:       { stringValue:  String(uniqueIdentifier) },
+          platform:        { stringValue:  dependentVariable },
+          interfaceType:   { stringValue:  tapObj.interface },
+          interfaceSeq:    { integerValue: String(tapObj.interfaceSequence) },
+          tapSequence:     { integerValue: String(tapObj.tapSequenceNumber) },
+          startTimestamp:  { integerValue: String(tapObj.startTimestamp) },
+          endTimestamp:    { integerValue: String(tapObj.endTimestamp) },
+          duration:        { integerValue: String(duration) },
+          serverTimestamp: { integerValue: String(Date.now()) }
+        }
+      };
+
+      var url = "https://firestore.googleapis.com/v1/projects/" + FIREBASE_PROJECT_ID
+              + "/databases/(default)/documents/tap_logs?key=" + FIREBASE_API_KEY;
+
+      fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(doc)
+      }).catch(function(err) {
+        console.error("Firestore write failed:", err);
+      });
+    }
+
+    // ----- Legacy PHP fallback (used when Firestore config not set) -----
+    function syncToServer() {
+      if (FIREBASE_PROJECT_ID !== "YOUR_PROJECT_ID") {
+        // Firestore mode: already saved tap-by-tap
+        return;
+      }
+      // PHP fallback
+      var xhr = new XMLHttpRequest();
+      xhr.onreadystatechange = function() {
+        if (this.readyState == 4 && this.status == 200) {
+          if (this.responseText !== "Data saved successfully")
+            document.getElementById("container").innerHTML =
+              '<span class="spanWhite">Server went away. Please try again.</span>';
+        }
+      };
+      var params = "id=" + uniqueIdentifier + "&var=" + dependentVariable
+                 + "&taps=[" + tapLogsArray + "]";
+      xhr.open("POST", "saveTaps.php", true);
+      xhr.setRequestHeader('Content-type', 'application/x-www-form-urlencoded');
+      xhr.send(params);
+    }
+
+    function tapityTap(tep) {
+      d = new Date();
+      var te = tep.type;
+      document.getElementById("action").innerHTML = te;
+
+      switch (te) {
+        case "touchstart": tep.preventDefault();
+        case "mousedown":
+          startTap = d.getTime();
+          if (tapSessionStartTime == 0) tapSessionStartTime = startTap;
+          break;
+
+        case "touchend": tep.preventDefault();
+        case "mouseup":
+          endTap = d.getTime();
+          var duration = (endTap - startTap);
+
+          if (startTap == 0 || endTap == 0) {
+            tapLog += "<br>Tap #" + tapCounter + "; One of the timestamps is 0.";
+          } else if (startTap > 0 && endTap > 0 && (startTap > endTap)) {
+            // ignore
+          } else {
+            tapCounter++;
+            totalTouchDuration += duration;
+            var meanTouchDuration = totalTouchDuration / tapCounter;
+
+            var tap = {
+              tapSequenceNumber: tapCounter,
+              startTimestamp:    startTap,
+              endTimestamp:      endTap,
+              interfaceSequence: interfaceSequence,
+              interface:         showFeedback ? "feedbackshown" : "nofeedback"
+            };
+
+            tapLogsArray.push(JSON.stringify(tap));
+
+            // Write to Firestore immediately
+            if (FIREBASE_PROJECT_ID !== "YOUR_PROJECT_ID") {
+              saveToFirestore(tap);
+            }
+
+            tapLog += "<br>Tap #" + tapCounter + "; Tap duration:" + duration + " ms";
+
+            if (tapCounter >= tapLimit) {
+              interfaceSequence++;
+              if (interfaceSequence <= interfaceVariations) {
+                document.getElementById("counter").innerHTML =
+                  '<span class="spanWhite">Mean tap duration: <span class="spanTime">'
+                  + Math.round(meanTouchDuration, 2) + '</span> ms</span>';
+                document.getElementById("continue").style.display = "block";
+                document.getElementById("tapHere").style.display = "none";
+              } else {
+                document.getElementById("counter").innerHTML =
+                  '<span class="spanWhite">Mean tap duration: <span class="spanTime">'
+                  + Math.round(meanTouchDuration, 2) + '</span> ms</span>';
+                document.getElementById("tapHere").style.display = "none";
+                syncToServer(); // PHP fallback only
+              }
+              return;
+            }
+
+            if (showFeedback)
+              document.getElementById("counter").innerHTML =
+                "Mean tap duration: <span class='spanTime'>" + Math.round(meanTouchDuration, 2) + "</span> ms";
+          }
+
+          startTap = 0;
+          endTap = 0;
+          break;
+      }
+    }
+
+    function startNext() {
+      startTap = 0; endTap = 0;
+      tapCounter = 0; totalTouchDuration = 0;
+      document.getElementById("tapHere").style.display = "block";
+      document.getElementById("continue").style.display = "none";
+      document.getElementById("counter").innerHTML = "";
+      showFeedback = !showFeedback;
+    }
+
+  </script>
+</head>
+<body onLoad="onLoad()">
+  <div>
+    <div id="buttoncontainer">
+      <button type="button" onclick="saveDependentVariable('android')" id="variable1">Android</button>
+      <button type="button" onclick="saveDependentVariable('pc')" id="variable2">PC</button>
+    </div>
+    <div id="container" class="container">
+      <div id="counter"></div>
+      <div id="action"></div>
+      <button id="tapHere"><img src="2x/round_touch_app_white_36dp.png"/></button>
+      <button id="continue" onclick="startNext()">Continue</button>
+    </div>
+  </div>
+</body>
+</html>
